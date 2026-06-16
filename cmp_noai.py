@@ -46,6 +46,12 @@ def is_rather_false(value: Optional[Boolish]) -> bool:
         case _:
             return False
 
+def str_optional_boolish(value: Optional[Boolish]) -> str:
+    if value is None:
+        return '-'
+
+    return str(value)
+
 Yes: Final[Boolish] = Boolish.Yes
 No: Final[Boolish] = Boolish.No
 MostlyYes: Final[Boolish] = Boolish.MostlyYes
@@ -161,8 +167,10 @@ class SlopfreeEntry(NamedTuple):
 SLOPFREE_DIR = join_path(os.path.dirname(os.path.abspath(__file__)), 'slopfree-software-index')
 
 def load_slopfree_software_index() -> list[SlopfreeEntry]:
-    if os.path.exists(SLOPFREE_DIR):
+    try:
         shutil.rmtree(SLOPFREE_DIR)
+    except FileNotFoundError:
+        pass
 
     repo = git.Repo.clone_from(SLOPFREE_SOFTWARE_REPO, SLOPFREE_DIR, depth=1)
 
@@ -174,15 +182,23 @@ def load_slopfree_software_index() -> list[SlopfreeEntry]:
 
         url = entry_yaml.get('url')
         if url is not None:
-            url = url.rstrip('/')
+            url = url.strip().rstrip('/')
+
+        comment = entry_yaml.get('comment')
+        if comment is not None:
+            comment = comment.rstrip()
+
+        description = entry_yaml.get('description')
+        if description is not None:
+            description = description.rstrip()
 
         entry = SlopfreeEntry(
             name = entry_yaml['name'],
             category = entry_yaml['category'],
             url = url,
-            description = entry_yaml.get('description'),
+            description = description,
             ai_policy_url = entry_yaml['ai_policy_url'],
-            comment = entry_yaml.get('comment'),
+            comment = comment,
         )
         entries.append(entry)
 
@@ -264,11 +280,11 @@ def main() -> None:
     max_entry_url_len = max(len(entry.url) if entry.url is not None else 4 for entry in entries)
     max_project_url_len = max(len(policy.project_url) for policy in policies)
 
-    missing_in_index = 0
-    missing_in_policy_list = 0
-    project_name_missmatch = 0
-    project_url_missmatch = 0
-    policy_url_missmatch = 0
+    missing_in_index: list[AIContribPolicies] = []
+    missing_in_policy_list: list[SlopfreeEntry] = []
+    project_name_missmatch: list[tuple[SlopfreeEntry, AIContribPolicies]] = []
+    project_url_missmatch: list[tuple[SlopfreeEntry, AIContribPolicies]] = []
+    policy_url_missmatch: list[tuple[SlopfreeEntry, AIContribPolicies]] = []
 
     for policy in policies:
         if is_rather_false(policy.allows_ai):
@@ -280,23 +296,23 @@ def main() -> None:
             if entry is None:
                 if print_not_found:
                     print(f'Project not in slopfree index: {policy.project_name:<{max_project_name_len}s} {policy.project_url:<{max_project_url_len}s} {policy.policy_url}', file=sys.stderr)
-                missing_in_index += 1
+                missing_in_index.append(policy)
 
             else:
                 if norm_name(entry.name) != norm_name(policy.project_name):
                     if print_project_name_missmatch:
                         print(f'Project name missmatch: {entry.name} != {policy.project_name}')
-                    project_name_missmatch += 1
+                    project_name_missmatch.append((entry, policy))
 
                 if entry.url is None or norm_url(entry.url) != norm_url(policy.project_url):
                     if print_project_url_missmatch:
                         print(f'Project URL missmatch: {entry.name} {policy.project_url} != {entry.url}', file=sys.stderr)
-                    project_url_missmatch += 1
+                    project_url_missmatch.append((entry, policy))
 
                 if norm_url(entry.ai_policy_url) != norm_url(policy.policy_url):
                     if print_policy_url_missmatch:
                         print(f'Policy URL missmatch: {entry.name} {policy.policy_url} != {entry.ai_policy_url}', file=sys.stderr)
-                    policy_url_missmatch += 1
+                    policy_url_missmatch.append((entry, policy))
 
     for entry in entries:
         entry_url = entry.url
@@ -308,18 +324,143 @@ def main() -> None:
         if policy is None:
             if print_not_found:
                 print(f'Project not in AI policy list: {entry.name:<{max_entry_name_len}s} {entry.url:<{max_entry_url_len}s} {entry.ai_policy_url}', file=sys.stderr)
-            missing_in_policy_list += 1
+            missing_in_policy_list.append(entry)
 
-    error_count = missing_in_index + missing_in_policy_list + project_url_missmatch + policy_url_missmatch + project_name_missmatch
+    error_count = (
+        len(missing_in_index) +
+        len(missing_in_policy_list) +
+        len(project_url_missmatch) +
+        len(policy_url_missmatch) +
+        len(project_name_missmatch)
+    )
 
     print()
     print( 'Summary                                    Count    Missing')
-    print(f'Slopfree Software Index entries:      {len(entries):10d} {missing_in_index:10d}')
-    print(f'Open Source AI Contribution Policies: {len(policies):10d} {missing_in_policy_list:10d}')
-    print(f'Project URL missmatches:  {project_url_missmatch:10d}')
-    print(f'Policy URL missmatches:   {project_url_missmatch:10d}')
-    print(f'Project name missmatches: {project_name_missmatch:10d}')
+    print(f'Slopfree Software Index entries:      {len(entries):10d} {len(missing_in_index):10d}')
+    print(f'Open Source AI Contribution Policies: {len(policies):10d} {len(missing_in_policy_list):10d}')
+    print(f'Project URL missmatches:  {len(project_url_missmatch):10d}')
+    print(f'Policy URL missmatches:   {len(project_url_missmatch):10d}')
+    print(f'Project name missmatches: {len(project_name_missmatch):10d}')
     print(f'Total error count:        {error_count:10d}')
+
+    with open('README.md', 'wt') as fp:
+        fp.write(
+'''\
+<!-- auto-generated file, do not change manually -->
+
+Compare [Slopfree Software Index](https://codeberg.org/brib/slopfree-software-index)
+and [Open Source AI Contribution Policies](https://github.com/melissawm/open-source-ai-contribution-policies).
+
+'''
+        )
+
+        if missing_in_index:
+            fp.write('## Projects missing in Slopfree Software Index\n\n')
+
+            fp.write(' | '.join(EXPECTED_COLUMNS) + '\n')
+            fp.write(' | '.join(['---'] * len(EXPECTED_COLUMNS)) + '\n')
+
+            for policy in missing_in_index:
+                fp.write(
+                    f'[{policy.project_name}]({policy.project_url}) | '
+                    f'[{policy.policy_name}]({policy.policy_url}) | '
+                    f'{policy.allows_ai} | '
+                    f'{str_optional_boolish(policy.disclosure_required)} | '
+                    f'{str_optional_boolish(policy.copyright_statement)} | '
+                    f'{str_optional_boolish(policy.human_in_the_loop)} | '
+                    f'{policy.notes.replace('\n', '<br>') if policy.notes is not None else '-'}\n'
+                )
+
+            fp.write('\n')
+
+        if missing_in_policy_list:
+            fp.write('## Projects missing in Open Source AI Contribution Policy list\n\n')
+
+            fp.write('Project | Policy link | Category | Description | Comment\n')
+            fp.write('------- | ----------- | -------- | ----------- | -------\n')
+
+            for entry in missing_in_policy_list:
+                fp.write(
+                    f'[{entry.name}]({entry.url}) | ' if entry.url is not None else
+                    f'{entry.name} | '
+                )
+                fp.write(
+                    f'<{entry.ai_policy_url}> | '
+                    f'{entry.category} | '
+                    f'{entry.description.replace('\n', '<br>') if entry.description is not None else '-'} | '
+                    f'{entry.comment.replace('\n', '<br>') if entry.comment is not None else '-'}\n'
+                )
+
+            fp.write('\n')
+
+        if project_name_missmatch:
+            fp.write('## Missmatching Project Names\n\n')
+
+            fp.write('Slopfree Software Index | Open Source AI Contribution Policies\n')
+            fp.write('--- | ---\n')
+
+            for entry, policy in project_name_missmatch:
+                fp.write(
+                    f'[{entry.name}]({entry.url}) | ' if entry.url is not None else
+                    f'{entry.name} | '
+                )
+                fp.write(f'[{policy.project_name}]({policy.project_url})\n')
+
+            fp.write('\n')
+
+        if project_url_missmatch:
+            fp.write('## Missmatching Project URLs\n\n')
+
+            fp.write('Project | Slopfree Software Index | Open Source AI Contribution Policies\n')
+            fp.write('--- | --- | ---\n')
+
+            for entry, policy in project_url_missmatch:
+                fp.write(f'{entry.name} | ')
+                fp.write(f'<{entry.url}> | ' if entry.url is not None else '- | ')
+                fp.write(f'<{policy.project_url}>\n')
+
+            fp.write('\n')
+
+        if policy_url_missmatch:
+            fp.write('## Missmatching Policy URLs\n\n')
+
+            fp.write('Project | Slopfree Software Index | Open Source AI Contribution Policies\n')
+            fp.write('--- | --- | ---\n')
+
+            for entry, policy in policy_url_missmatch:
+                fp.write(f'{entry.name} | <{entry.ai_policy_url}> | <{policy.policy_url}>\n')
+
+            fp.write('\n')
+
+    if missing_in_policy_list:
+        with open('open-source-ai-contribution-policies.md', 'wt') as fp:
+            fp.write(
+'''\
+Auto-generated file of entries to submit to [Open Source AI Contribution Policies](https://github.com/melissawm/open-source-ai-contribution-policies).
+
+## Policies
+
+'''
+            )
+            fp.write(' | '.join(EXPECTED_COLUMNS) + '\n')
+            fp.write(' | '.join(['---'] * len(EXPECTED_COLUMNS)) + '\n')
+
+            for entry in missing_in_policy_list:
+                fp.write(
+                    f'[{entry.name}]({entry.url}) | ' if entry.url is not None else
+                    f'{entry.name} | '
+                )
+                fp.write(
+                    f'<{entry.ai_policy_url}> | No | - | - | - | '
+                    f'{entry.comment.replace('\n', '<br>') if entry.comment is not None else '-'}\n'
+                )
+
+            fp.write('\n')
+    else:
+        try:
+            os.remove('open-source-ai-contribution-policies.md')
+        except FileNotFoundError:
+            pass
 
     sys.exit(0 if error_count == 0 else 1)
 
